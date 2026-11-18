@@ -1,6 +1,5 @@
 # Proyecto - Simulacion del orbital 2s del atomo de Hidrogeno
 # Fase Clasica: pide x puntos, llama Radius y Orbpos desde Q#, grafica la nube 2s.
-# GabrielVizcarrondo
 
 import math
 import random

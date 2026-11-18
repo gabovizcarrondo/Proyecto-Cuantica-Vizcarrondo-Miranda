@@ -26,7 +26,7 @@ from matplotlib.figure import Figure
 this_dir = Path(__file__).parent
 
 
-# Misma tabla que PROB_RADIUS en SimOrbital2s-GabrielVizcarrondo.py
+# Misma tabla que PROB_RADIUS en SimOrbital2s.py
 # y que RadiusProbabilities() en src/HydrogenOrbital.qs.
 PROB_RADIUS = [
     0.000, 0.050, 0.000, 0.065, 0.150, 0.200, 0.180, 0.144,

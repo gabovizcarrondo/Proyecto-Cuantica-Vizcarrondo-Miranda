@@ -1,6 +1,5 @@
 // Proyecto - Simulacion del orbital 2s del atomo de Hidrogeno
 // Fase Cuantica: Radius (r = 0..15 con prob del grafico 2s) y Orbpos (theta = 0..359 uniforme)
-// GabrielVizcarrondo
 
 namespace HydrogenOrbital {
 

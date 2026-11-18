@@ -18,5 +18,5 @@ Se abre la ventana **Simulación Orbital 2s — Átomo de Hidrógeno**. Elige la
 El programa de terminal sigue disponible:
 
 ```bash
-python SimOrbital2s-GabrielVizcarrondo.py
+python SimOrbital2s.py
 ```
