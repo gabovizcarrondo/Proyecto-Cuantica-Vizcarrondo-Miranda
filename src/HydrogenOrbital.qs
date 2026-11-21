@@ -4,6 +4,7 @@
 namespace HydrogenOrbital {
 
     import Std.Intrinsic.*;
+    import Std.Canon.*;
     import Std.Math.*;
     import Std.Convert.*;
     import Std.Arrays.*;
@@ -44,36 +45,68 @@ namespace HydrogenOrbital {
         return result;
     }
 
-    // Devuelve el radio r en {0,...,15} con la distribucion de la tabla 2s.
-    // Usa 4 qubits (2^4 = 16 estados) y PreparePureStateD con amplitudes sqrt(p_i).
-    // Las amplitudes se reordenan por bit-reverse porque PreparePureStateD usa
-    // big-endian y ResultArrayAsInt usa little-endian.
-    operation Radius() : Int {
-        use qubits = Qubit[4];
+    // Amplitudes sqrt(p_i) ya reordenadas por bit-reverse (se calculan una sola vez).
+    // PreparePureStateD usa big-endian y ResultArrayAsInt little-endian.
+    function RadiusAmplitudes() : Double[] {
         let probs = RadiusProbabilities();
         mutable reordered = [0.0, size = 16];
         for i in 0..15 {
             set reordered w/= BitReverse(i, 4) <- probs[i];
         }
-        let amplitudes = Mapped(Sqrt, reordered);
+        return Mapped(Sqrt, reordered);
+    }
+
+    operation RadiusFromAmplitudes(amplitudes : Double[]) : Int {
+        use qubits = Qubit[4];
         PreparePureStateD(amplitudes, qubits);
-        let results = MResetEachZ(qubits);
-        return ResultArrayAsInt(results);
+        return ResultArrayAsInt(MResetEachZ(qubits));
+    }
+
+    // Devuelve el radio r en {0,...,15} con la distribucion de la tabla 2s.
+    // Usa 4 qubits (2^4 = 16 estados) y PreparePureStateD con amplitudes sqrt(p_i).
+    operation Radius() : Int {
+        return RadiusFromAmplitudes(RadiusAmplitudes());
     }
 
     // Devuelve un angulo theta en {0,...,359} uniformemente aleatorio.
-    // Usa 9 qubits (2^9 = 512 estados): 360 valores con amplitud 1/sqrt(360)
-    // y los demas con amplitud 0. Las amplitudes se reordenan por bit-reverse.
+    // 9 qubits en superposicion uniforme (Hadamard) -> 512 resultados equiprobables.
+    // Si el valor medido es >= 360 se descarta y se repite (muestreo por rechazo),
+    // lo que deja exactamente 360 resultados con la misma probabilidad 1/360.
     operation Orbpos() : Int {
         use qubits = Qubit[9];
-        mutable probs = [0.0, size = 512];
-        let p = 1.0 / 360.0;
-        for i in 0..359 {
-            set probs w/= BitReverse(i, 9) <- p;
+        mutable theta = 512;
+        repeat {
+            ApplyToEach(H, qubits);
+            set theta = ResultArrayAsInt(MResetEachZ(qubits));
+        } until theta < 360;
+        return theta;
+    }
+
+    // Version por lotes: n pares (r, theta) en una sola llamada desde Python.
+    operation Points(n : Int) : (Int, Int)[] {
+        let amplitudes = RadiusAmplitudes();
+        mutable out = [];
+        for _ in 1..n {
+            set out += [(RadiusFromAmplitudes(amplitudes), Orbpos())];
         }
-        let amplitudes = Mapped(Sqrt, probs);
-        PreparePureStateD(amplitudes, qubits);
-        let results = MResetEachZ(qubits);
-        return ResultArrayAsInt(results);
+        return out;
+    }
+
+    // Versiones por lotes: n llamadas a Radius / Orbpos en una sola llamada desde Python.
+    operation RadiusBatch(n : Int) : Int[] {
+        let amplitudes = RadiusAmplitudes();
+        mutable out = [];
+        for _ in 1..n {
+            set out += [RadiusFromAmplitudes(amplitudes)];
+        }
+        return out;
+    }
+
+    operation OrbposBatch(n : Int) : Int[] {
+        mutable out = [];
+        for _ in 1..n {
+            set out += [Orbpos()];
+        }
+        return out;
     }
 }
