@@ -7,6 +7,7 @@ from pathlib import Path
 from collections import Counter
 
 import matplotlib.pyplot as plt
+import numpy as np
 import qsharp
 
 this_dir = Path(__file__).parent
@@ -19,6 +20,12 @@ PROB_RADIUS = [
     0.000, 0.050, 0.000, 0.065, 0.150, 0.200, 0.180, 0.144,
     0.104, 0.064, 0.030, 0.007, 0.003, 0.002, 0.001, 0.000,
 ]
+
+
+# Valores criticos de chi-cuadrado al 5% de significancia.
+CHI2_CRIT_RADIUS = 21.026   # 12 grados de libertad (13 radios con p > 0)
+CHI2_CRIT_ORBPOS = 49.802   # 35 grados de libertad (36 bines de 10 grados)
+BLOQUE = 500                # llamadas a Q# por lote
 
 
 def pedir_cantidad_puntos():
@@ -36,41 +43,53 @@ def pedir_cantidad_puntos():
 def verificar_radius(shots):
     print(f"\nVerificacion de probabilidades de Radius ({shots} shots):")
     print(f"  {'r':>3} | {'esperado':>8} | {'obtenido':>8}")
-    c = Counter(HydrogenOrbital.Radius() for _ in range(shots))
+    vals = []
+    while len(vals) < shots:
+        vals.extend(HydrogenOrbital.RadiusBatch(min(BLOQUE, shots - len(vals))))
+    counts = np.bincount(vals, minlength=16)
     for r in range(16):
-        obs = c.get(r, 0) / shots
-        print(f"  {r:3d} | {PROB_RADIUS[r]:8.4f} | {obs:8.4f}")
+        print(f"  {r:3d} | {PROB_RADIUS[r]:8.4f} | {counts[r] / shots:8.4f}")
+    p = np.array(PROB_RADIUS)
+    mask = p > 0
+    imposibles = int(counts[~mask].sum())
+    chi2 = float((((counts[mask] - shots * p[mask]) ** 2) / (shots * p[mask])).sum())
+    ok = imposibles == 0 and chi2 <= CHI2_CRIT_RADIUS
+    print(f"  resultados con probabilidad 0 observados: {imposibles}")
+    print(f"  chi2 = {chi2:.2f} (limite 5%: {CHI2_CRIT_RADIUS}) -> {'CUMPLE' if ok else 'NO CUMPLE'}")
 
 
 def verificar_orbpos(shots):
     print(f"\nVerificacion de uniformidad de Orbpos ({shots} shots):")
-    vals = [HydrogenOrbital.Orbpos() for _ in range(shots)]
-    mn, mx = min(vals), max(vals)
-    avg = sum(vals) / shots
-    fuera = sum(1 for v in vals if v < 0 or v > 359)
-    print(f"  rango: {mn}..{mx}, fuera de 0..359: {fuera}")
-    print(f"  promedio: {avg:.2f} (esperado ~179.5)")
-    dec = Counter(v // 36 for v in vals)  # 10 bins de 36 grados
-    esperado = shots / 10
-    print(f"  por bin de 36 grados (esperado ~{esperado:.0f}):")
-    for b in range(10):
-        print(f"    {b*36:3d}-{b*36+35:3d}: {dec.get(b, 0)}")
+    vals = []
+    while len(vals) < shots:
+        vals.extend(HydrogenOrbital.OrbposBatch(min(BLOQUE, shots - len(vals))))
+    vals = np.array(vals)
+    fuera = int(((vals < 0) | (vals > 359)).sum())
+    print(f"  rango: {vals.min()}..{vals.max()}, fuera de 0..359: {fuera}")
+    print(f"  promedio: {vals.mean():.2f} (esperado ~179.5)")
+    bines = np.bincount(vals // 10, minlength=36)[:36]
+    esperado = shots / 36
+    print(f"  por bin de 10 grados (esperado ~{esperado:.0f}):")
+    for b in range(36):
+        print(f"    {b*10:3d}-{b*10+9:3d}: {bines[b]}")
+    chi2 = float((((bines - esperado) ** 2) / esperado).sum())
+    ok = fuera == 0 and chi2 <= CHI2_CRIT_ORBPOS
+    print(f"  chi2 = {chi2:.2f} (limite 5%: {CHI2_CRIT_ORBPOS}) -> {'CUMPLE' if ok else 'NO CUMPLE'}")
 
 
 def generar_puntos(x):
     print(f"\nGenerando {x} puntos cuanticos...")
     xs, ys = [], []
-    for i in range(x):
-        r = HydrogenOrbital.Radius()
-        theta = HydrogenOrbital.Orbpos()
-        # Pequeno jitter radial para que la nube no se vea anillada
-        # (r es discreto, pero cada radio representa una franja fisica).
-        r_cont = r + random.uniform(-0.5, 0.5)
-        rad = math.radians(theta)
-        xs.append(r_cont * math.cos(rad))
-        ys.append(r_cont * math.sin(rad))
-        if (i + 1) % max(1, x // 10) == 0:
-            print(f"  {i + 1}/{x}")
+    while len(xs) < x:
+        tam = min(BLOQUE, x - len(xs))
+        for r, theta in HydrogenOrbital.Points(tam):
+            # Pequeno jitter radial para que la nube no se vea anillada
+            # (r es discreto, pero cada radio representa una franja fisica).
+            r_cont = r + random.uniform(-0.5, 0.5)
+            rad = math.radians(theta)
+            xs.append(r_cont * math.cos(rad))
+            ys.append(r_cont * math.sin(rad))
+        print(f"  {len(xs)}/{x}")
     return xs, ys
 
 
@@ -102,8 +121,8 @@ def main():
 
     # Verificacion de probabilidades (satisface el "se debe poder demostrar"
     # de ambas operaciones). Shots fijos para que no dependa de x.
-    verificar_radius(5000)
-    verificar_orbpos(3600)
+    verificar_radius(10000)
+    verificar_orbpos(36000)
 
     xs, ys = generar_puntos(x)
     graficar(xs, ys, x)

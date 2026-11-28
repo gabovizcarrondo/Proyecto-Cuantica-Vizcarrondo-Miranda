@@ -33,9 +33,14 @@ PROB_RADIUS = [
     0.104, 0.064, 0.030, 0.007, 0.003, 0.002, 0.001, 0.000,
 ]
 
-RADIUS_VERIFY_SHOTS = 5000
-ORBPOS_VERIFY_SHOTS = 3600
+RADIUS_VERIFY_SHOTS = 10000
+ORBPOS_VERIFY_SHOTS = 36000
 ORBPOS_BIN_WIDTH = 10
+BATCH_SIZE = 500  # llamadas a Q# por lote
+
+# Valores criticos de chi-cuadrado al 5% de significancia.
+CHI2_CRIT_RADIUS = 21.026  # 12 grados de libertad (13 radios con p > 0)
+CHI2_CRIT_ORBPOS = 49.802  # 35 grados de libertad (36 bines de 10 grados)
 POINT_MIN = 100
 POINT_MAX = 50000
 POINT_DEFAULT = 5000
@@ -314,70 +319,90 @@ class OrbitalApp:
             orbpos_payload = None
 
             if run_verification:
-                counts = [0] * 16
-                for shot in range(1, RADIUS_VERIFY_SHOTS + 1):
+                radii: list[int] = []
+                while len(radii) < RADIUS_VERIFY_SHOTS:
                     if not self._running:
                         return
-                    radius = int(HydrogenOrbital.Radius())
-                    if radius < 0 or radius > 15:
-                        raise RuntimeError(f"Radius devolvió {radius}, fuera de 0..15.")
-                    counts[radius] += 1
-                    done_ops += 1
+                    size = min(BATCH_SIZE, RADIUS_VERIFY_SHOTS - len(radii))
+                    radii.extend(int(v) for v in HydrogenOrbital.RadiusBatch(size))
+                    done_ops += size
                     self._publish(
                         done_ops,
                         total_ops,
-                        f"Verificando Radius {shot}/{RADIUS_VERIFY_SHOTS}",
-                        force=shot == RADIUS_VERIFY_SHOTS,
+                        f"Verificando Radius {len(radii)}/{RADIUS_VERIFY_SHOTS}",
+                        force=len(radii) == RADIUS_VERIFY_SHOTS,
                     )
-                obtained = [count / RADIUS_VERIFY_SHOTS for count in counts]
-                radius_payload = {"obtained": obtained, "shots": RADIUS_VERIFY_SHOTS}
+                if min(radii) < 0 or max(radii) > 15:
+                    raise RuntimeError("Radius devolvió un valor fuera de 0..15.")
+                counts = np.bincount(radii, minlength=16)
+                probs = np.asarray(PROB_RADIUS, dtype=float)
+                possible = probs > 0
+                expected_counts = RADIUS_VERIFY_SHOTS * probs[possible]
+                chi2_radius = float(
+                    (((counts[possible] - expected_counts) ** 2) / expected_counts).sum()
+                )
+                impossible = int(counts[~possible].sum())
+                radius_payload = {
+                    "obtained": [int(c) / RADIUS_VERIFY_SHOTS for c in counts],
+                    "shots": RADIUS_VERIFY_SHOTS,
+                    "chi2": chi2_radius,
+                    "crit": CHI2_CRIT_RADIUS,
+                    "ok": impossible == 0 and chi2_radius <= CHI2_CRIT_RADIUS,
+                }
 
                 angles: list[int] = []
-                for shot in range(1, ORBPOS_VERIFY_SHOTS + 1):
+                while len(angles) < ORBPOS_VERIFY_SHOTS:
                     if not self._running:
                         return
-                    theta = int(HydrogenOrbital.Orbpos())
-                    if theta < 0 or theta > 359:
-                        raise RuntimeError(f"Orbpos devolvió {theta}, fuera de 0..359.")
-                    angles.append(theta)
-                    done_ops += 1
+                    size = min(BATCH_SIZE, ORBPOS_VERIFY_SHOTS - len(angles))
+                    angles.extend(int(v) for v in HydrogenOrbital.OrbposBatch(size))
+                    done_ops += size
                     self._publish(
                         done_ops,
                         total_ops,
-                        f"Verificando Orbpos {shot}/{ORBPOS_VERIFY_SHOTS}",
-                        force=shot == ORBPOS_VERIFY_SHOTS,
+                        f"Verificando Orbpos {len(angles)}/{ORBPOS_VERIFY_SHOTS}",
+                        force=len(angles) == ORBPOS_VERIFY_SHOTS,
                     )
+                if min(angles) < 0 or max(angles) > 359:
+                    raise RuntimeError("Orbpos devolvió un valor fuera de 0..359.")
                 hist, _edges = np.histogram(angles, bins=np.arange(0, 361, ORBPOS_BIN_WIDTH))
+                expected_bin = ORBPOS_VERIFY_SHOTS / (360 / ORBPOS_BIN_WIDTH)
+                chi2_orbpos = float((((hist - expected_bin) ** 2) / expected_bin).sum())
                 orbpos_payload = {
                     "counts": [int(value) for value in hist],
-                    "expected": ORBPOS_VERIFY_SHOTS / (360 / ORBPOS_BIN_WIDTH),
+                    "expected": expected_bin,
                     "mean": float(np.mean(angles)),
                     "shots": ORBPOS_VERIFY_SHOTS,
+                    "chi2": chi2_orbpos,
+                    "crit": CHI2_CRIT_ORBPOS,
+                    "ok": chi2_orbpos <= CHI2_CRIT_ORBPOS,
                 }
 
             xs: list[float] = []
             ys: list[float] = []
-            for index in range(1, n_points + 1):
+            while len(xs) < n_points:
                 if not self._running:
                     return
-                radius = int(HydrogenOrbital.Radius())
-                theta = int(HydrogenOrbital.Orbpos())
-                if radius < 0 or radius > 15:
-                    raise RuntimeError(f"Radius devolvió {radius}, fuera de 0..15.")
-                if theta < 0 or theta > 359:
-                    raise RuntimeError(f"Orbpos devolvió {theta}, fuera de 0..359.")
-                plotted_radius = (
-                    radius + random.uniform(-0.5, 0.5) if apply_jitter else float(radius)
-                )
-                radians = math.radians(theta)
-                xs.append(plotted_radius * math.cos(radians))
-                ys.append(plotted_radius * math.sin(radians))
-                done_ops += 2
+                size = min(BATCH_SIZE, n_points - len(xs))
+                for radius, theta in HydrogenOrbital.Points(size):
+                    radius = int(radius)
+                    theta = int(theta)
+                    if radius < 0 or radius > 15:
+                        raise RuntimeError(f"Radius devolvió {radius}, fuera de 0..15.")
+                    if theta < 0 or theta > 359:
+                        raise RuntimeError(f"Orbpos devolvió {theta}, fuera de 0..359.")
+                    plotted_radius = (
+                        radius + random.uniform(-0.5, 0.5) if apply_jitter else float(radius)
+                    )
+                    radians = math.radians(theta)
+                    xs.append(plotted_radius * math.cos(radians))
+                    ys.append(plotted_radius * math.sin(radians))
+                done_ops += 2 * size
                 self._publish(
                     done_ops,
                     total_ops,
-                    f"Generando {index}/{n_points}",
-                    force=index == n_points,
+                    f"Generando {len(xs)}/{n_points}",
+                    force=len(xs) == n_points,
                 )
 
             self._queue.put(
@@ -496,7 +521,11 @@ class OrbitalApp:
 
         ttk.Label(
             container,
-            text="Diferencia = obtenida − esperada.",
+            text=(
+                "Diferencia = obtenida − esperada.   "
+                f"χ² = {payload['chi2']:.2f} (límite 5%: {payload['crit']:.2f}) → "
+                f"{'CUMPLE' if payload['ok'] else 'NO CUMPLE'}"
+            ),
             font=("Segoe UI", 9),
             bootstyle="secondary",
         ).grid(row=0, column=0, sticky="w", pady=(0, 6))
@@ -607,7 +636,9 @@ class OrbitalApp:
         ax.set_ylim(0, top * 1.28 if top else 1)
         ax.set_title(
             f"Verificación de Orbpos ({payload['shots']} shots)\n"
-            f"Promedio {payload['mean']:.1f}° (esperado ~179.5°)",
+            f"Promedio {payload['mean']:.1f}° (esperado ~179.5°)   "
+            f"χ² = {payload['chi2']:.1f} (límite {payload['crit']:.1f}) → "
+            f"{'CUMPLE' if payload['ok'] else 'NO CUMPLE'}",
             fontsize=13,
         )
         ax.set_xlabel("Ángulo θ (grados, bines de 10°)")
